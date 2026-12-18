@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "mcp-runtime-guard"
-version = "0.1.0"
-description = "Local policy proxy for MCP stdio"
+version = "0.2.0"
+description = "Zero-dependency bidirectional MCP stdio runtime guard"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
@@ -19,6 +19,9 @@ py-modules = ["mcp_runtime_guard"]
 
 [tool.ruff]
 target-version = "py311"
+[tool.pytest.ini_options]
+addopts = "-ra -p no:cacheprovider"
+testpaths = ["."]
 [tool.ruff.lint]
 select = ["E4","E7","E9","F","I","B","UP","SIM","C4","FURB"]
 

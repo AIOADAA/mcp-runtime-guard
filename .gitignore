@@ -7,3 +7,7 @@ __pycache__/
 *.egg-info/
 build/
 dist/
+.backups/
+.test-tmp/
+.verify-venv/
+mcp-guard-demo-*/

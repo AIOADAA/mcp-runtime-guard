@@ -10,12 +10,13 @@ permissions:
   contents: read
 
 jobs:
-  test-and-build:
-    runs-on: ubuntu-latest
+  test-build-install:
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.11", "3.12"]
+        os: [ubuntu-latest, windows-latest]
+        python-version: ["3.11", "3.12", "3.13"]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -25,18 +26,47 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
 
-      - name: Install dev tools (pytest, ruff, build)
-        run: python -m pip install --upgrade pip pytest ruff build
+      - name: Install development tools
+        run: python -m pip install pytest ruff build
 
-      - name: Lint with Ruff
-        run: ruff check mcp_runtime_guard.py test_proxy.py
+      - name: Lint
+        run: ruff check .
 
-      - name: Run unit and mock stdio integration tests
-        run: pytest -q test_proxy.py
+      - name: Run unit and integration tests
+        run: pytest --basetemp .test-tmp -q
 
-      - name: Build wheel and verify offline zero-dependency install
+      - name: Build wheel
+        run: python -m build --wheel --outdir dist
+
+      - name: Create isolated verification environment
+        run: python -m venv .verify-venv
+
+      - name: Install wheel without index or dependencies (Ubuntu)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: ./.verify-venv/bin/python -m pip install --no-index --no-deps --find-links dist mcp-runtime-guard
+
+      - name: Install wheel without index or dependencies (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
         run: |
-          python -m build --wheel --outdir dist
-          python -m venv /tmp/verify-venv
-          /tmp/verify-venv/bin/pip install --no-deps --no-index --find-links dist mcp-runtime-guard
-          /tmp/verify-venv/bin/mcp-runtime-guard --help
+          $wheelFile = Get-ChildItem dist\*.whl | Select-Object -First 1
+          .\.verify-venv\Scripts\python.exe -m pip install --no-index --no-deps $wheelFile.FullName
+
+      - name: Installed CLI smoke test (Ubuntu)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: ./.verify-venv/bin/mcp-runtime-guard --help
+
+      - name: Installed CLI smoke test (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: .\.verify-venv\Scripts\mcp-runtime-guard.exe --help
+
+      - name: Run synthetic end-to-end demo
+        run: .verify-venv/bin/python examples/demo_end_to_end.py
+        if: runner.os == 'Linux'
+
+      - name: Run synthetic end-to-end demo (Windows)
+        run: .\.verify-venv\Scripts\python.exe examples\demo_end_to_end.py
+        if: runner.os == 'Windows'

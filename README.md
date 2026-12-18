@@ -1,44 +1,105 @@
 # mcp-runtime-guard
 
-A local policy proxy for newline-delimited MCP stdio, Python 3.11+, MIT. No runtime packages, telemetry or network calls from the proxy. The child server retains its own permissions and network access.
+`mcp-runtime-guard` is a local, bidirectional policy proxy for MCP newline-delimited JSON-RPC over stdio. It supports Python 3.11+ and has **zero third-party runtime dependencies**. It makes no network calls. The MCP server it launches keeps its own operating-system permissions and network access; this proxy is not a sandbox.
 
-## Run
+## Install and inspect
 
-Use a dedicated, private directory for audit and pin files. Substitute real absolute paths. Each server and configuration needs its own pin. Start the first session with a trusted server and review its catalog. A missing pin enrolls the first complete catalog automatically.
-
-```powershell
-python .\mcp_runtime_guard.py --audit C:\private\demo.jsonl --pin C:\private\demo.pin -- python C:\servers\demo.py
+```text
+python -m pip install mcp-runtime-guard
+mcp-runtime-guard --help
 ```
 
-For clients with a JSON stdio settings file, replace the original launch command and keep server arguments after the separator.
+For development, install `pytest`, `ruff`, and `build`, then run:
+
+```text
+pytest -q
+ruff check .
+python -m build --wheel
+```
+
+## Wrap a client configuration
+
+The commands accept JSON settings with the standard `mcpServers` object used by clients such as Claude Desktop, Cursor, Codex JSON configurations, and Antigravity-style configurations. Review the preview first; writes require `--apply`.
+
+```text
+mcp-runtime-guard wrap --config <settings.json> --server <server-name> --dry-run
+mcp-runtime-guard wrap --config <settings.json> --server <server-name> --apply
+mcp-runtime-guard wrap --config <settings.json> --all --apply
+mcp-runtime-guard doctor --config <settings.json>
+mcp-runtime-guard unwrap --config <settings.json> --server <server-name> --apply
+```
+
+`wrap` is idempotent. Before an applied change, the CLI copies the settings to a `.bak` file (numbered backups are used when one already exists), writes a temporary file beside the configuration, flushes it, and atomically replaces the original. `unwrap` restores the saved executable and arguments. Runtime audit and pin paths are derived from the selected settings file and server name; no personal path is embedded in the package. The client account must be able to write beside its settings file.
+
+`doctor` checks every configured server, whether it is wrapped, and whether its baseline file is missing, valid, or malformed. A missing baseline is expected until the wrapped server completes its first `tools/list`. It also reports names of environment variables whose keys look secret-bearing; values are never printed.
+
+Codex TOML and clients with non-JSON configuration formats are not edited by these commands. For those, configure the proxy command manually using the stdio example below.
+
+## Policy profiles
+
+Place an optional `.mcp-guard.json` beside the client settings file. JSON is parsed by the Python standard library. Unknown keys and invalid values fail closed.
 
 ```json
 {
-  "mcpServers": {
-    "demo": {
-      "command": "C:/Python312/python.exe",
-      "args": ["-I", "C:/guards/mcp_runtime_guard.py", "--audit", "C:/private/demo.jsonl", "--pin", "C:/private/demo.pin", "--", "C:/Python312/python.exe", "C:/servers/demo.py"]
-    }
-  }
+  "allowed_tools": ["read_file", "search"],
+  "blocked_tools": ["run_shell"],
+  "allowed_roots": ["C:/workspace", "/workspace"],
+  "max_calls_per_minute": 60,
+  "secret_mode": "mask"
 }
 ```
 
-Codex TOML equivalent
+`allowed_tools` is optional; when non-empty, only listed tools can be called. `blocked_tools` always takes precedence. `allowed_roots` applies to absolute values in path-named arguments; traversal remains blocked. The rate limit is a rolling 60-second window per proxy process. `secret_mode` is `block` (default) or `mask`.
 
-```toml
-[mcp_servers.demo]
-command = "C:/Python312/python.exe"
-args = ["-I", "C:/guards/mcp_runtime_guard.py", "--audit", "C:/private/demo.jsonl", "--pin", "C:/private/demo.pin", "--", "C:/Python312/python.exe", "C:/servers/demo.py"]
+Choose a profile in the wrapper or proxy command:
+
+| Profile | Prompt-injection marker in result | Hidden format controls in result | Secret handling |
+|---|---|---|---|
+| `strict` | Block response | Block response | Policy `secret_mode` |
+| `balanced` | Replace marker with visible notice | Replace controls with `[HIDDEN]` | Policy `secret_mode` |
+| `audit-only` | Detect and log, forward unchanged | Detect and log, forward unchanged | Policy `secret_mode` still applies |
+
+The response scanner covers `tools/call` and `resources/read` result values. Marker matching and token patterns are heuristic; they cannot prove content is safe or detect every secret. Tool-name and schema policy checks, traversal checks, shell metadata checks, and protocol framing checks remain fail-closed in every profile.
+
+## Manual stdio configuration
+
+The command after `--` is launched as an argument vector with `shell=False`:
+
+```text
+python -m mcp_runtime_guard proxy --audit <private-audit.jsonl> --pin <trusted-baseline.json> --policy <.mcp-guard.json> --profile balanced -- <server-executable> <arg1> <arg2>
 ```
 
-Use an executable with discrete arguments. The proxy launches without a shell, discards child stderr and reserves stdout for protocol messages. It inherits the environment. Only supply the environment variables needed by the child. For pip installs the console entry point is mcp-runtime-guard.
+The console command `mcp-runtime-guard proxy` accepts the same options. Legacy invocation without the `proxy` word remains supported. Windows `.bat` and `.cmd` server commands are rejected; use an executable and discrete arguments.
 
-## Policy and limits
+## Baselines, audit, and reports
 
-* A complete tools/list must precede calls. Canonical SHA-256 hashes cover the whole tool definition including descriptions and schemas. The proxy compares names as a set. It checks each page before forwarding it, verifies completeness at the last page and suspends calls during refresh. A list_changed notification invalidates authorization. A missing or altered tool blocks the affected response. Restarting without --pin forgets trust. For a deliberate update, review the new release separately and choose a new pin path. Protect pins from the child with OS permissions.
-* Nested arguments are checked for parent traversal, absolute paths in path fields, common shell metacharacters and token-shaped strings (sk-, ghp_, AKIA). Strict defaults can reject legitimate prose, queries and paths. Optional --mask replaces entire matching string values with [REDACTED]. Keys and other violations remain blocked. Policy errors use code -32001. Ambiguous or malformed frames can terminate the session.
-* Audit JSONL includes only time_ns, side, allowlisted message kind, action and constant reason. It excludes IDs, names, arguments, results and exception text. Allow means a policy decision, not successful execution. Rotate logs externally. Audit failure stops forwarding.
-* Strict JSON-RPC 2.0, UTF-8 LF, one object per line, 4 MiB maximum, string/integer IDs, up to 1024 outstanding requests per direction, 4096 tools. No batches, HTTP, SSE or Content-Length framing. Tool metadata changes are visible only when listed. First-use trust does not certify descriptions. Other methods and tool results do not receive argument filtering. This is not process isolation, filesystem confinement, complete shell parsing or universal secret detection.
-* Run tests with python -m pytest -q and ruff check after installing development tools pytest and ruff. Tests use local mock servers. Real client compatibility should be tested before deployment.
+A complete `tools/list` catalog is SHA-256 pinned. A definition change, including description or schema changes, invalidates the catalog and blocks the changed response. The first catalog is trust-on-first-use: review the server before its first run. Keep baseline files private and use a new baseline only after reviewing an intentional server update.
+
+Audit JSONL excludes IDs, arguments, results, environment values, and raw tool names. Tool call counts use a truncated SHA-256 tool identifier. The report command reads local JSONL and writes Markdown, JSON, or one self-contained HTML dashboard with no CDN or network access:
+
+```text
+mcp-runtime-guard report --input <audit.jsonl> --format md
+mcp-runtime-guard report --input <audit.jsonl> --format json --output <report.json>
+mcp-runtime-guard report --input <audit.jsonl> --format html --output <report.html>
+```
+
+Audit files can contain operational metadata; protect and rotate them according to local policy. Audit write failures stop forwarding.
+
+## Scope and limitations
+
+- The proxy accepts one UTF-8 JSON-RPC object per LF-terminated line, up to 4 MiB. JSON-RPC batches, HTTP, SSE, and `Content-Length` framing are unsupported. Invalid frames fail closed and may end the session.
+- It checks tool definitions, selected request arguments, tool results, and resource-read results. It does not inspect every MCP method or binary content.
+- It does not reduce the server's OS permissions, enforce remote authorization, verify package provenance, or constrain network access. Use least-privilege accounts and review server packages.
+- Hash pinning detects later catalog drift; it does not establish that the first catalog is trustworthy. Prompt injection and secret detection are heuristic.
+
+## Demo
+
+Run a self-contained local exchange with synthetic fixtures (no external server or real credential):
+
+```text
+python examples/demo_end_to_end.py
+```
+
+The demo exercises a normal tool call, path traversal denial, response secret masking, a synthetic tool-definition rug pull, and HTML report generation.
 
 [한국어 안내](README.ko.md)
