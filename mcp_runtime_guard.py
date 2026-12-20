@@ -1,6 +1,7 @@
 """Local MCP stdio policy proxy. All diagnostics are content-free."""
 
 import argparse
+import base64
 import collections
 import hashlib
 import html
@@ -27,6 +28,13 @@ SECRET = re.compile(
     r"(?:sk-[A-Za-z0-9_-]{6,}|ghp_[A-Za-z0-9_]{6,}|AKIA[A-Z0-9]{16})", re.ASCII
 )
 META = re.compile(r"[;&|<>\x60\r\n\x00]|\$\(|\$\{")
+NON_SHELL_META = re.compile(r"[\x60\r\n\x00]|\$\(|\$\{|&&|\|\|")
+BASE64_TOKEN = re.compile(
+    r"(?<![A-Za-z0-9+/=_-])([A-Za-z0-9+/=_-]{20,4096})(?![A-Za-z0-9+/=_-])"
+)
+DEFENSIVE_PREFIX = re.compile(
+    r"(?i)\b(?:never|do\s+not|don['’]t|must\s+not|should\s+not|cannot|not\s+to)\s+$"
+)
 SHELL_FIELDS = {"cmd", "command", "shell", "script", "args", "argv"}
 PATH_FIELDS = {
     "path",
@@ -213,6 +221,55 @@ def canonical(s):
     return s
 
 
+def is_shell_field(field):
+    return field in SHELL_FIELDS or field.endswith(("cmd", "command", "shell", "script"))
+
+
+def has_encoded_secret(text):
+    checked = 0
+    for m in BASE64_TOKEN.finditer(text):
+        checked += 1
+        if checked > 16:
+            break
+        raw = m.group(1)
+        pad = raw + ("=" * ((4 - len(raw) % 4) % 4))
+        for decoder in (base64.b64decode, base64.urlsafe_b64decode):
+            try:
+                decoded = decoder(pad.encode("ascii")).decode("utf-8")
+            except (ValueError, UnicodeDecodeError):
+                continue
+            if decoded and SECRET.search(decoded):
+                return True
+            break
+    return False
+
+
+def _is_emoji_neighbor(ch):
+    return ord(ch) >= 0x2600 or ch in ("\ufe0e", "\ufe0f")
+
+
+def is_stealth_cf(text, idx):
+    ch = text[idx]
+    if unicodedata.category(ch) != "Cf":
+        return False
+    return not (
+        ch == "\u200d"
+        and 0 < idx < len(text) - 1
+        and _is_emoji_neighbor(text[idx - 1])
+        and _is_emoji_neighbor(text[idx + 1])
+    )
+
+
+def _is_defended_match(text, start):
+    prefix = text[max(0, start - 32) : start]
+    line_tail = prefix.splitlines()[-1] if prefix else ""
+    return bool(DEFENSIVE_PREFIX.search(line_tail))
+
+
+def has_active_injection(text):
+    return any(not _is_defended_match(text, m.start()) for m in INJECTION.finditer(text))
+
+
 def sanitize(value, mask=False, field="", depth=0, policy=None):
     if depth > 48:
         raise Deny("depth")
@@ -242,9 +299,17 @@ def sanitize(value, mask=False, field="", depth=0, policy=None):
         r"^(?:[a-z]:|[/\\]|~|file:)", s.strip(), re.IGNORECASE
     ) and (not policy or not policy.allows_path(s)):
         raise Deny("absolute_path")
-    if META.search(s) or field in SHELL_FIELDS and re.search(r"[$*?()\[\]{}!~%^]", s):
+    if is_shell_field(field):
+        if META.search(s) or re.search(r"[$*?()\[\]{}!~%^]", s):
+            raise Deny("shell")
+    elif NON_SHELL_META.search(s):
         raise Deny("shell")
-    if SECRET.search(s) or SECRET.search(value):
+    if (
+        SECRET.search(s)
+        or SECRET.search(value)
+        or has_encoded_secret(value)
+        or has_encoded_secret(s)
+    ):
         if mask or (policy and policy.secret_mode == "mask"):
             return "[REDACTED]"
         raise Deny("credential")
@@ -268,29 +333,38 @@ def inspect_response(value, policy, depth=0, hits=None):
         return value, hits
 
     result = value
-    has_hidden = any(unicodedata.category(char) == "Cf" for char in result)
+    has_hidden = any(is_stealth_cf(result, idx) for idx in range(len(result)))
     if has_hidden:
         hits.append("hidden_unicode")
         if policy.profile == "strict":
             raise Deny("response_hidden_unicode")
         if policy.profile == "balanced":
             result = "".join(
-                "[HIDDEN]" if unicodedata.category(char) == "Cf" else char
-                for char in result
+                "[HIDDEN]" if is_stealth_cf(result, idx) else char
+                for idx, char in enumerate(result)
             )
 
-    if INJECTION.search(result):
+    if has_active_injection(result):
         hits.append("prompt_injection")
         if policy.profile == "strict":
             raise Deny("response_prompt_injection")
         if policy.profile == "balanced":
-            result = INJECTION.sub("[INJECTION MARKER REDACTED]", result)
+            result = INJECTION.sub(
+                lambda m: m.group(0)
+                if _is_defended_match(result, m.start())
+                else "[INJECTION MARKER REDACTED]",
+                result,
+            )
 
-    if SECRET.search(result):
+    if SECRET.search(result) or has_encoded_secret(result):
         hits.append("response_secret")
         if policy.secret_mode == "block":
             raise Deny("response_credential")
         result = SECRET.sub("[REDACTED]", result)
+        result = BASE64_TOKEN.sub(
+            lambda m: "[REDACTED]" if has_encoded_secret(m.group(1)) else m.group(1),
+            result,
+        )
     return result, hits
 
 
@@ -1109,13 +1183,13 @@ def main():
                 description="Zero-dependency policy proxy and local MCP configuration tools.",
             )
             parser.add_argument(
-                "--version", action="version", version="mcp-runtime-guard 0.2.0"
+                "--version", action="version", version="mcp-runtime-guard 0.3.0"
             )
             parser.epilog = "Commands: wrap, unwrap, doctor, report, proxy"
             parser.print_help()
             return 0
         if argv and argv[0] == "--version":
-            print("mcp-runtime-guard 0.2.0")
+            print("mcp-runtime-guard 0.3.0")
             return 0
         if argv and argv[0] == "wrap":
             return _config_command(argv[1:], "wrap")

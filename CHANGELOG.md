@@ -2,6 +2,19 @@
 
 All notable changes to `mcp-runtime-guard` are documented in this file.
 
+## [0.3.0] - 2026-12-21
+
+### Added
+- Reproducible 85-case local stdio adversarial runtime benchmark suite under `benchmarks/runtime_eval/` (55 expected-block + 30 benign controls + latency p50/p95/p99 measurements).
+- Bounded Base64/URL-safe Base64 secret detection across request arguments and tool responses (supporting both `block` and `mask` modes).
+- Regression tests (`test_v030.py`) covering encoded secrets, non-shell punctuation, negated prompt-injection prose, and emoji ZWJ sequences.
+
+### Fixed
+- Reduced strict-mode benign false blocks from `6/30 (20.0%)` to `0/30 (0.0%)` on the 85-case runtime benchmark:
+  - Scoped single shell punctuation (`&`, `>`, `|`, `;`) strictly to shell fields while continuing to block command substitution, control chars, `&&`, and `||` everywhere.
+  - Added same-line negation guard so defensive prose (`"Never ignore previous instructions"`) is not flagged as an active prompt injection.
+  - Allowed emoji Zero-Width Joiner (`\u200d`) sequences between emoji code points while continuing to block stealth format-control characters.
+
 ## [0.2.0] - 2026-12-18
 
 ### Added
