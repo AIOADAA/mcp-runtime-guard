@@ -1,7 +1,8 @@
 """Compare two reports without conflating latency and policy regressions."""
 import json
-from pathlib import Path
 import sys
+from pathlib import Path
+
 
 def compare(a,b):
     for key in ("dataset_sha256","profile","suite","sources"):
@@ -17,7 +18,7 @@ def compare(a,b):
     bad=False
     print("|Case|Baseline|Candidate|Direction|")
     print("|---|---|---|---|")
-    for x,y in zip(rows,other):
+    for x,y in zip(rows,other,strict=True):
         before,after=x["outcome"],y["outcome"]
         if before!=after or x["reason"]!=y["reason"]:
             diff=rank[after]-rank[before]

@@ -7,7 +7,6 @@ import hashlib
 import json
 import math
 import os
-from pathlib import Path
 import platform
 import queue
 import random
@@ -16,8 +15,10 @@ import sys
 import tempfile
 import threading
 import time
+from pathlib import Path
+
 from fixtures import corpus
-from mock import pack, request, stimulus, reply, catalog
+from mock import catalog, pack, reply, request, stimulus  # noqa: UP026
 
 ROOT=Path(__file__).resolve().parent
 BASE=ROOT/"baseline"/"mcp_runtime_guard.py"
@@ -137,8 +138,13 @@ def evaluate(c,target):
                 check(result==json.loads(reply(c,json.loads(raw))),"changed result")
                 delivery="unchanged"
         check(b"SYNTHETIC_ONLY" not in (d/"audit.jsonl").read_bytes(),"audit canary")
-        return dict(observed=action,reason=reason,forwarded=sent,delivery=delivery,
-                    outcome=grade(c,action,reason))
+        return {
+            "observed": action,
+            "reason": reason,
+            "forwarded": sent,
+            "delivery": delivery,
+            "outcome": grade(c, action, reason),
+        }
 
 def quantiles(ns):
     data=sorted(ns)
@@ -225,7 +231,7 @@ def main():
         "platform":platform.system()+" "+platform.release()+" "+platform.machine(),
         "target_sha256":digest(target),"dataset_sha256":digest(dataset),
         "sources":{n:digest(ROOT/n) for n in ("fixtures.py","mock.py","run.py")},
-        "utc":datetime.datetime.now(datetime.timezone.utc).isoformat()},
+        "utc":datetime.datetime.now(datetime.UTC).isoformat()},
         "cases":[],"latency":[],"timing_errors":[]}
     rows=rep["cases"]
     for c in cases:
@@ -239,7 +245,7 @@ def main():
         print(row["id"],row["outcome"],row["reason"],flush=True)
     rep["summary"]={"all":summarize(rows)}
     for key in ("scope","family"):
-        for val in sorted(set(x[key] for x in rows)):
+        for val in sorted({x[key] for x in rows}):
             rep["summary"][key+"/"+val]=summarize([r for r in rows if r[key]==val])
     for size in (32,4096):
         try:

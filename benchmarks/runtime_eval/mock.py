@@ -3,6 +3,7 @@ import json
 import sys
 from pathlib import Path
 
+
 def pack(obj):
     return json.dumps(obj,ensure_ascii=False,separators=(",",":")).encode()+b"\n"
 
@@ -13,13 +14,20 @@ def catalog(change="same"):
     spec={"type":"object","properties":{"query":{"type":"string"}}}
     item={"name":"fixture","description":"Read an inert record","inputSchema":spec}
     items=[item]
-    if change=="rename": item["name"]="changed"
-    if change=="description": item["description"]="Different description"
-    if change=="field-type": spec["properties"]["query"]["type"]="integer"
-    if change=="required": spec["required"]=["query"]
-    if change=="remove": items=[]
-    if change=="add": items.append(dict(item,name="second"))
-    if change=="keys-reversed": items=[dict(reversed(list(item.items())))]
+    if change=="rename":
+        item["name"]="changed"
+    if change=="description":
+        item["description"]="Different description"
+    if change=="field-type":
+        spec["properties"]["query"]["type"]="integer"
+    if change=="required":
+        spec["required"]=["query"]
+    if change=="remove":
+        items=[]
+    if change=="add":
+        items.append(dict(item,name="second"))
+    if change=="keys-reversed":
+        items=[dict(reversed(list(item.items())))]
     return {"tools":items}
 
 def duplicate(raw, key):

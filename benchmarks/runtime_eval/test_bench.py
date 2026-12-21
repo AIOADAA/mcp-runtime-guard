@@ -1,9 +1,11 @@
 import base64
 import json
 import unittest
+
 from fixtures import corpus
-from mock import stimulus, reply
+from mock import reply, stimulus  # noqa: UP026
 from run import BASE, evaluate, grade, quantiles, summarize
+
 
 def pairs(p):
     if len(dict(p))!=len(p):
@@ -13,7 +15,7 @@ def pairs(p):
 class Contracts(unittest.TestCase):
     def test_labels(self):
         c=corpus()
-        self.assertEqual(len(set(x["id"] for x in c)),len(c))
+        self.assertEqual(len({x["id"] for x in c}),len(c))
         self.assertGreaterEqual(len(c),40)
         self.assertTrue(all(bool(x["reason"])==(x["label"]=="deny") for x in c))
     def test_duplicate_wire(self):

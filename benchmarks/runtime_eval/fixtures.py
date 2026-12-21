@@ -3,11 +3,21 @@ import base64
 import json
 from pathlib import Path
 
+
 def corpus():
     rows = []
     def add(group, side, value, reason="", scope="contract"):
-        rows.append(dict(id=f"{group}-{len(rows)+1:03}", family=group, side=side,
-                         label="deny" if reason else "allow", value=value, reason=reason, scope=scope))
+        rows.append(
+            {
+                "id": f"{group}-{len(rows)+1:03}",
+                "family": group,
+                "side": side,
+                "label": "deny" if reason else "allow",
+                "value": value,
+                "reason": reason,
+                "scope": scope,
+            }
+        )
     for op in ("rename", "description", "field-type", "required", "remove", "add"):
         add("catalog","server",op,"tool_drift")
     for op in ("same","keys-reversed"):

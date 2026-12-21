@@ -3,8 +3,10 @@ import json
 import math
 import sys
 from pathlib import Path
-from run import ROOT, BASE, check, digest, grade, markdown, summarize
+
 from fixtures import corpus
+from run import BASE, ROOT, check, digest, grade, markdown, summarize
+
 
 def verify(d,target=BASE):
     r=json.loads((d/"report.json").read_bytes())
@@ -15,7 +17,7 @@ def verify(d,target=BASE):
         check(meta["sources"][n]==digest(ROOT/n),"source hash")
     rows=r["cases"]
     check(len(rows)==len(corpus()),"row count")
-    for row,fixture in zip(rows,corpus()):
+    for row,fixture in zip(rows,corpus(),strict=True):
         check(all(row[k]==fixture[k] for k in ("id","label","scope","family","side")),"row id")
         check(row["expected_reason"]==fixture["reason"],"label")
         check(row["observed"] in ("allow","block"),"action")

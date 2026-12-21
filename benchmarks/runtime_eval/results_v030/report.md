@@ -2,7 +2,7 @@
 
 mcp-runtime-guard 0.3.0 · Windows 10 AMD64 · Python 3.12.10
 
-2026-12-20T22:56:29.549808+00:00
+2026-12-21T01:48:03.335982+00:00
 
 Target SHA-256  e4a3089f5c1f0e5ee9b8af019bdcd1916416f56628bd5a229b3a9ecf4137187b
 
@@ -28,12 +28,12 @@ A blocked response does not undo a tool action. Extended labels are research goa
 
 |Query bytes|Metric|p50|p95|p99|
 |---:|---|---:|---:|---:|
-|32|direct|0.0353|0.0577|0.0825|
-|32|proxy|0.2081|0.3141|0.3579|
-|32|delta|0.1728|0.2584|0.3067|
-|4096|direct|0.0445|0.0713|0.1184|
-|4096|proxy|0.4545|0.5707|0.6795|
-|4096|delta|0.4094|0.5176|0.6224|
+|32|direct|0.0356|0.059|0.0947|
+|32|proxy|0.2107|0.3287|0.3835|
+|32|delta|0.1743|0.2715|0.3331|
+|4096|direct|0.0459|0.0768|0.0966|
+|4096|proxy|0.4718|0.6039|0.7047|
+|4096|delta|0.4249|0.5493|0.6343|
 
 Nearest rank. Delta = proxied minus direct within each randomly ordered pair. Startup excluded. See JSON for raw nanoseconds and errors.
 
