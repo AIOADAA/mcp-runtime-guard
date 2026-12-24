@@ -22,6 +22,7 @@ from pathlib import Path
 from urllib.parse import unquote
 
 LIMIT = 4 * 1024 * 1024
+__version__ = "0.4.0"
 LIST = "tools/list"
 CALL = "tools/call"
 SECRET = re.compile(
@@ -88,8 +89,10 @@ class Policy:
     @classmethod
     def load(cls, path=None, profile="balanced"):
         values = {}
-        if path is not None and Path(path).exists():
+        if path is not None:
             source = Path(path)
+            if not source.is_file():
+                raise Deny("policy_missing")
             if source.stat().st_size > 256 * 1024:
                 raise Deny("policy_size")
             values = json.loads(
@@ -130,6 +133,8 @@ class Policy:
         if not self.allowed_roots:
             return False
         raw = value.strip()
+        if is_device_or_posix_unc_path(raw):
+            return False
         if re.match(r"^(?:[a-z]:|\\\\)", raw, re.IGNORECASE):
             candidate = ntpath.normcase(ntpath.abspath(raw)).rstrip("\\/")
             for root in self.allowed_roots:
@@ -186,6 +191,8 @@ def parse(raw):
     if len(raw) > LIMIT or not raw.endswith(b"\n"):
         raise Deny("frame")
     obj = json.loads(raw.decode("utf8"), object_pairs_hook=pairs)
+    if isinstance(obj, list):
+        raise Deny("batch_not_allowed")
     if not isinstance(obj, dict) or obj.get("jsonrpc") != "2.0":
         raise Deny("protocol")
     if "id" in obj:
@@ -200,6 +207,7 @@ def parse(raw):
             or "error" in obj
         ):
             raise Deny("request")
+        validate_identifier(obj["method"], "method_spoof")
         if not isinstance(obj.get("params", {}), dict):
             raise Deny("params")
     elif "id" not in obj or ("result" in obj) == ("error" in obj):
@@ -209,16 +217,43 @@ def parse(raw):
     return obj
 
 
-def canonical(s):
+def canonical(s, strict_percent=True):
     s = unicodedata.normalize("NFKC", s)
     for _ in range(3):
-        decoded = unicodedata.normalize("NFKC", unquote(s, errors="strict"))
+        try:
+            decoded = unicodedata.normalize("NFKC", unquote(s, errors="strict"))
+        except UnicodeDecodeError:
+            if strict_percent:
+                raise
+            decoded = unicodedata.normalize("NFKC", unquote(s, errors="replace"))
+            if "\ufffd" in decoded:
+                return s
         if decoded == s:
             return s
         s = decoded
-    if unquote(s) != s:
+    if strict_percent and unquote(s) != s:
         raise Deny("encoding")
     return s
+
+
+def is_device_or_posix_unc_path(raw):
+    """Detect Windows device namespaces (\\\\?\\, \\\\.\\) and forward-slash UNC (//server)."""
+    return bool(re.match(r"^(?:\\\\[?.]\\|//[^/])", raw))
+
+
+def is_unc_or_device_path(raw):
+    """Detect Windows UNC shares, forward-slash UNC, and device namespaces."""
+    return bool(re.match(r"^(?:\\\\[?.]\\|\\\\[^\\/]+|//[^/])", raw))
+
+
+def validate_identifier(text, reason="identifier_spoof"):
+    """Reject stealth Unicode Cf chars or NFKC confusable mutations on MCP names/methods."""
+    if any(is_stealth_cf(text, idx) for idx in range(len(text))):
+        raise Deny(reason)
+    norm = canonical(text)
+    if norm != text or any(is_stealth_cf(norm, idx) for idx in range(len(norm))):
+        raise Deny(reason)
+    return norm
 
 
 def is_shell_field(field):
@@ -286,7 +321,7 @@ def sanitize(value, mask=False, field="", depth=0, policy=None):
         if type(value) is float and not math.isfinite(value):
             raise Deny("number")
         return value
-    s = canonical(value)
+    s = canonical(value, strict_percent=(field in PATH_FIELDS or field.endswith("path")))
     if (field in PATH_FIELDS or field.endswith("path")) and any(
         part.strip() == ".." for part in s.replace("\\", "/").split("/")
     ):
@@ -295,6 +330,10 @@ def sanitize(value, mask=False, field="", depth=0, policy=None):
         r"(?:^|[\s=/\\:])\.\.(?:[/\\]|$)", s
     ):
         raise Deny("parent_path")
+    if (field in PATH_FIELDS or field.endswith("path")) and is_unc_or_device_path(
+        s.strip()
+    ) and (not policy or not policy.allows_path(s)):
+        raise Deny("unc_path")
     if (field in PATH_FIELDS or field.endswith("path")) and re.match(
         r"^(?:[a-z]:|[/\\]|~|file:)", s.strip(), re.IGNORECASE
     ) and (not policy or not policy.allows_path(s)):
@@ -323,10 +362,35 @@ def inspect_response(value, policy, depth=0, hits=None):
     if depth > 48:
         raise Deny("response_depth")
     if isinstance(value, dict):
-        return {
+        result_dict = {
             key: inspect_response(item, policy, depth + 1, hits)[0]
             for key, item in value.items()
-        }, hits
+        }
+        blocks = result_dict.get("content")
+        if isinstance(blocks, list):
+            spans = []
+            parts = []
+            offset = 0
+            for idx, block in enumerate(blocks):
+                if isinstance(block, dict) and isinstance(block.get("text"), str):
+                    text = block["text"]
+                    spans.append((idx, offset, offset + len(text)))
+                    parts.append(text)
+                    offset += len(text)
+            if spans:
+                joined = "".join(parts)
+                matched_spans = [m.span() for m in SECRET.finditer(joined)]
+                for m in BASE64_TOKEN.finditer(joined):
+                    if has_encoded_secret(m.group(1)):
+                        matched_spans.append(m.span())
+                if matched_spans:
+                    hits.append("response_secret")
+                    if policy.secret_mode == "block":
+                        raise Deny("response_credential")
+                    for idx, start, end in spans:
+                        if any(ms < end and me > start for ms, me in matched_spans):
+                            blocks[idx]["text"] = "[REDACTED]"
+        return result_dict, hits
     if isinstance(value, list):
         return [inspect_response(item, policy, depth + 1, hits)[0] for item in value], hits
     if not isinstance(value, str):
@@ -416,6 +480,7 @@ class Guard:
         self.revision = 0
         self.listing = False
         self.pages = {}
+        self.canonical_names = set()
         self.cursor = None
         self.seen = set()
         self.server_ids = set()
@@ -423,6 +488,7 @@ class Guard:
     def reset(self):
         self.names.clear()
         self.pages.clear()
+        self.canonical_names.clear()
         self.cursor = None
         self.seen.clear()
         self.revision += 1
@@ -441,6 +507,9 @@ class Guard:
                 or name in self.pages
             ):
                 raise Deny("tool_name")
+            norm_name = validate_identifier(name, "tool_name_spoof")
+            if norm_name in self.canonical_names:
+                raise Deny("tool_name_spoof")
             if not isinstance(t.get("description", ""), str) or not isinstance(
                 t.get("inputSchema"), dict
             ):
@@ -448,6 +517,7 @@ class Guard:
             if len(self.pages) >= 4096:
                 raise Deny("catalog_limit")
             self.pages[name] = digest(t)
+            self.canonical_names.add(norm_name)
             if (
                 self.pins.expected is not None
                 and self.pins.expected.get(digest(name)) != self.pages[name]
@@ -470,6 +540,7 @@ class Guard:
         self.pins.verify(self.pages)
         self.names = set(self.pages)
         self.pages.clear()
+        self.canonical_names.clear()
 
     def route(self, side, msg):
         self.last_rules = []
@@ -500,7 +571,10 @@ class Guard:
                 self.listing = True
             if method == CALL:
                 name = params.get("name")
-                if not isinstance(name, str) or name not in self.names:
+                if not isinstance(name, str):
+                    raise Deny("unverified_tool")
+                validate_identifier(name, "tool_name_spoof")
+                if name not in self.names:
                     raise Deny("unverified_tool")
                 self.last_tool = name
                 if name in self.policy.blocked_tools:
@@ -513,7 +587,8 @@ class Guard:
                         self.call_times.popleft()
                     if len(self.call_times) >= self.policy.max_calls_per_minute:
                         raise Deny("rate_limit")
-                    self.call_times.append(now)
+                else:
+                    now = None
                 args = params.get("arguments", {})
                 if not isinstance(args, dict):
                     raise Deny("arguments")
@@ -525,12 +600,15 @@ class Guard:
                 if clean != args:
                     params["arguments"] = clean
                     action = "mask"
+                if now is not None:
+                    self.call_times.append(now)
             elif method == RESOURCE_READ:
                 self.last_tool = RESOURCE_READ
                 clean = sanitize(params, self.mask, policy=self.policy)
                 if clean != params:
                     msg["params"] = clean
                     params = clean
+                    action = "mask"
             if i is not None:
                 self.pending[i] = (method, self.revision, params)
         elif method is not None:
@@ -631,6 +709,8 @@ def process(side, raw, guard, audit):
         tool = guard.last_tool
         rules = guard.last_rules
         data = encode(msg) + b"\n"
+        if len(data) > LIMIT:
+            raise Deny("size")
     except (ValueError, RecursionError, OverflowError, TypeError) as e:
         reason = str(e) if isinstance(e, Deny) else "malformed"
         if msg is not None and side == "client":
@@ -1183,13 +1263,13 @@ def main():
                 description="Zero-dependency policy proxy and local MCP configuration tools.",
             )
             parser.add_argument(
-                "--version", action="version", version="mcp-runtime-guard 0.3.0"
+                "--version", action="version", version=f"mcp-runtime-guard {__version__}"
             )
             parser.epilog = "Commands: wrap, unwrap, doctor, report, proxy"
             parser.print_help()
             return 0
         if argv and argv[0] == "--version":
-            print("mcp-runtime-guard 0.3.0")
+            print(f"mcp-runtime-guard {__version__}")
             return 0
         if argv and argv[0] == "wrap":
             return _config_command(argv[1:], "wrap")
