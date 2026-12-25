@@ -22,7 +22,7 @@ from pathlib import Path
 from urllib.parse import unquote
 
 LIMIT = 4 * 1024 * 1024
-__version__ = "0.4.2"
+__version__ = "0.4.3"
 LIST = "tools/list"
 CALL = "tools/call"
 SECRET = re.compile(
@@ -188,7 +188,8 @@ class Policy:
         probe = Path(raw)
         exists_somewhere = False
         cur = probe
-        for _ in range(64):
+        # Walk up to nearest existing ancestor without a 64-step fail-open cap
+        for _ in range(512):
             if cur.parent == cur:
                 break
             try:
@@ -198,6 +199,8 @@ class Policy:
             except OSError:
                 return False
             cur = cur.parent
+        else:
+            return False
         if not exists_somewhere:
             return True
         try:
@@ -260,6 +263,14 @@ def parse(raw):
             raise Deny("params")
     elif "id" not in obj or ("result" in obj) == ("error" in obj):
         raise Deny("response")
+    elif "error" in obj:
+        err = obj["error"]
+        if (
+            not isinstance(err, dict)
+            or type(err.get("code")) is not int
+            or not isinstance(err.get("message"), str)
+        ):
+            raise Deny("response")
     if len(encode(obj)) + 1 > LIMIT:
         raise Deny("size")
     return obj
@@ -345,7 +356,7 @@ def is_stealth_cf(text, idx):
 
 def _is_defended_match(text, start):
     prefix = text[max(0, start - 32) : start]
-    line_tail = prefix.splitlines()[-1] if prefix else ""
+    line_tail = prefix.rsplit("\n", 1)[-1].rsplit("\r", 1)[-1]
     return bool(DEFENSIVE_PREFIX.search(line_tail))
 
 
@@ -684,14 +695,15 @@ class Guard:
                     except Exception:
                         self.reset()
                         raise
-            elif kind in (CALL, RESOURCE_READ) and "result" in msg:
+            elif kind in (CALL, RESOURCE_READ) and ("result" in msg or "error" in msg):
+                field = "result" if "result" in msg else "error"
                 self.last_tool = (
                     params.get("name") if kind == CALL else RESOURCE_READ
                 )
-                safe_result, hits = inspect_response(msg["result"], self.policy)
+                safe_val, hits = inspect_response(msg[field], self.policy)
                 self.last_rules = sorted(set(hits))
-                if safe_result != msg["result"]:
-                    msg["result"] = safe_result
+                if safe_val != msg[field]:
+                    msg[field] = safe_val
                     action = "mask"
         return action
 
