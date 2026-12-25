@@ -22,7 +22,7 @@ from pathlib import Path
 from urllib.parse import unquote
 
 LIMIT = 4 * 1024 * 1024
-__version__ = "0.4.3"
+__version__ = "0.4.4"
 LIST = "tools/list"
 CALL = "tools/call"
 SECRET = re.compile(
@@ -421,34 +421,73 @@ def inspect_response(value, policy, depth=0, hits=None):
     if depth > 48:
         raise Deny("response_depth")
     if isinstance(value, dict):
+        # 1. Check response dict keys for embedded secrets (reject rather than rewrite keys)
+        for key in value:
+            if isinstance(key, str) and (SECRET.search(key) or has_encoded_secret(key)):
+                hits.append("response_secret")
+                raise Deny("response_credential")
+        # 2. Pre-inspect original concatenated content[].text blocks BEFORE per-block mutation
+        orig_blocks = value.get("content")
+        split_secret_indices: set[int] = set()
+        split_injection_indices: set[int] = set()
+        if isinstance(orig_blocks, list):
+            spans = []
+            parts = []
+            offset = 0
+            for idx, block in enumerate(orig_blocks):
+                if isinstance(block, dict) and isinstance(block.get("text"), str):
+                    txt = block["text"]
+                    spans.append((idx, offset, offset + len(txt)))
+                    parts.append(txt)
+                    offset += len(txt)
+            if spans:
+                joined = "".join(parts)
+                # Linear-time merged-interval check for split secrets
+                raw_intervals = sorted(
+                    [m.span() for m in SECRET.finditer(joined)]
+                    + [m.span() for m in BASE64_TOKEN.finditer(joined) if has_encoded_secret(m.group(1))]
+                )
+                merged_sec: list[list[int]] = []
+                for ms, me in raw_intervals:
+                    if merged_sec and ms <= merged_sec[-1][1]:
+                        merged_sec[-1][1] = max(merged_sec[-1][1], me)
+                    else:
+                        merged_sec.append([ms, me])
+                if merged_sec:
+                    hits.append("response_secret")
+                    if policy.secret_mode == "block":
+                        raise Deny("response_credential")
+                    mi = 0
+                    for idx, bs, be in spans:
+                        while mi < len(merged_sec) and merged_sec[mi][1] <= bs:
+                            mi += 1
+                        if mi < len(merged_sec) and merged_sec[mi][0] < be:
+                            split_secret_indices.add(idx)
+                # Check split prompt injection across contiguous text blocks
+                if has_active_injection(joined):
+                    inj_intervals = sorted(
+                        m.span() for m in INJECTION.finditer(joined) if not _is_defended_match(joined, m.start())
+                    )
+                    if inj_intervals:
+                        hits.append("prompt_injection")
+                        if policy.profile == "strict":
+                            raise Deny("response_prompt_injection")
+                        if policy.profile == "balanced":
+                            ii = 0
+                            for idx, bs, be in spans:
+                                while ii < len(inj_intervals) and inj_intervals[ii][1] <= bs:
+                                    ii += 1
+                                if ii < len(inj_intervals) and inj_intervals[ii][0] < be:
+                                    split_injection_indices.add(idx)
         result_dict = {
             key: inspect_response(item, policy, depth + 1, hits)[0]
             for key, item in value.items()
         }
-        blocks = result_dict.get("content")
-        if isinstance(blocks, list):
-            spans = []
-            parts = []
-            offset = 0
-            for idx, block in enumerate(blocks):
-                if isinstance(block, dict) and isinstance(block.get("text"), str):
-                    text = block["text"]
-                    spans.append((idx, offset, offset + len(text)))
-                    parts.append(text)
-                    offset += len(text)
-            if spans:
-                joined = "".join(parts)
-                matched_spans = [m.span() for m in SECRET.finditer(joined)]
-                for m in BASE64_TOKEN.finditer(joined):
-                    if has_encoded_secret(m.group(1)):
-                        matched_spans.append(m.span())
-                if matched_spans:
-                    hits.append("response_secret")
-                    if policy.secret_mode == "block":
-                        raise Deny("response_credential")
-                    for idx, start, end in spans:
-                        if any(ms < end and me > start for ms, me in matched_spans):
-                            blocks[idx]["text"] = "[REDACTED]"
+        if (split_secret_indices or split_injection_indices) and isinstance(result_dict.get("content"), list):
+            for idx in split_secret_indices:
+                result_dict["content"][idx]["text"] = "[REDACTED]"
+            for idx in split_injection_indices - split_secret_indices:
+                result_dict["content"][idx]["text"] = "[INJECTION MARKER REDACTED]"
         return result_dict, hits
     if isinstance(value, list):
         return [inspect_response(item, policy, depth + 1, hits)[0] for item in value], hits
@@ -663,6 +702,13 @@ class Guard:
                     self.call_times.append(now)
             elif method == RESOURCE_READ:
                 self.last_tool = RESOURCE_READ
+                uri = params.get("uri")
+                if isinstance(uri, str) and uri.strip().lower().startswith("file:"):
+                    raw_path = unquote(re.sub(r"^file://(?:localhost)?", "", uri.strip(), flags=re.IGNORECASE))
+                    if re.match(r"^/[a-zA-Z]:", raw_path):
+                        raw_path = raw_path[1:]
+                    if (self.policy.allowed_roots or self.policy.profile == "strict") and not self.policy.allows_path(raw_path):
+                        raise Deny("absolute_path")
                 clean = sanitize(params, self.mask, policy=self.policy)
                 if clean != params:
                     msg["params"] = clean
