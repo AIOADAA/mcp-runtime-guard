@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "mcp-runtime-guard"
-version = "0.4.4"
+version = "0.5.0"
 description = "Zero-dependency bidirectional MCP stdio runtime guard"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -15,7 +15,7 @@ dependencies = []
 mcp-runtime-guard = "mcp_runtime_guard:main"
 
 [tool.setuptools]
-py-modules = ["mcp_runtime_guard"]
+py-modules = ["mcp_runtime_guard", "mcp_sse_guard"]
 
 [tool.ruff]
 target-version = "py311"

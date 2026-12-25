@@ -2,6 +2,15 @@
 
 All notable changes to `mcp-runtime-guard` are documented in this file.
 
+## [0.5.0] - 2026-12-25
+
+### Added
+- Zero-dependency Streamable HTTP / SSE transport security module (`mcp_sse_guard.py`):
+  - Host & Origin allowlist protection against DNS rebinding (including bracketed IPv6 hosts like `[::1]:8080`).
+  - Strict HTTP framing checks rejecting `Content-Length` + `Transfer-Encoding` smuggling, duplicate conflicting `Content-Length` headers, and oversized frames.
+  - Incremental chunked SSE `data:` frame reassembler (split UTF-8/JSON boundaries, multi-line `data:`, CRLF/LF/CR endings, EOF flush).
+  - Duplicate-key-rejecting strict JSON parser, structure-preserving secret masking, zero-width-stripped prompt-injection checks, and fail-closed policy evaluation.
+- 54 new adversarial and benign unit tests in `test_v050_sse_http.py`.
 ## [0.3.0] - 2026-12-21
 
 ### Added

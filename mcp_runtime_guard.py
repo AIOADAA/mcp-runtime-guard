@@ -22,7 +22,7 @@ from pathlib import Path
 from urllib.parse import unquote
 
 LIMIT = 4 * 1024 * 1024
-__version__ = "0.4.4"
+__version__ = "0.5.0"
 LIST = "tools/list"
 CALL = "tools/call"
 SECRET = re.compile(

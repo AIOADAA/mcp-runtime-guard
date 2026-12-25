@@ -103,3 +103,7 @@ python examples/demo_end_to_end.py
 The demo exercises a normal tool call, path traversal denial, response secret masking, a synthetic tool-definition rug pull, and HTML report generation.
 
 [한국어 안내](README.ko.md)
+
+## Streamable HTTP / SSE transport guard (`v0.5.0`)
+
+`mcp_sse_guard.py` ships a zero-dependency stdlib reference guard for Streamable HTTP / SSE MCP transports (DNS-rebinding Host/Origin allowlist with IPv6 support, strict CL+TE smuggling rejection, incremental chunked SSE reassembly, duplicate-key JSON rejection, secret masking, and fail-closed prompt-injection checks) covered by 54 adversarial tests in `test_v050_sse_http.py`.

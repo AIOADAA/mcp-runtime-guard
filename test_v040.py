@@ -14,7 +14,7 @@ def frame(obj) -> bytes:
 
 
 def test_version_is_040() -> None:
-    assert m.__version__ == "0.4.4"
+    assert m.__version__ == "0.5.0"
 
 
 def test_v044_audit_b_split_keys_and_file_uri() -> None:
