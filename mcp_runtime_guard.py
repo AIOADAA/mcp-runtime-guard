@@ -22,7 +22,7 @@ from pathlib import Path
 from urllib.parse import unquote
 
 LIMIT = 4 * 1024 * 1024
-__version__ = "0.4.0"
+__version__ = "0.4.1"
 LIST = "tools/list"
 CALL = "tools/call"
 SECRET = re.compile(
@@ -137,12 +137,11 @@ class Policy:
             return False
         if re.match(r"^(?:[a-z]:|\\\\)", raw, re.IGNORECASE):
             candidate = ntpath.normcase(ntpath.abspath(raw)).rstrip("\\/")
+            lexical_ok = False
             for root in self.allowed_roots:
                 if re.match(r"^(?:[a-z]:|\\\\)", root, re.IGNORECASE):
                     try:
-                        normalized_root = ntpath.normcase(
-                            ntpath.abspath(root)
-                        )
+                        normalized_root = ntpath.normcase(ntpath.abspath(root))
                         candidate_drive, candidate_tail = ntpath.splitdrive(candidate)
                         root_drive, root_tail = ntpath.splitdrive(normalized_root)
                         root_tail = root_tail.rstrip("\\/")
@@ -152,21 +151,58 @@ class Policy:
                             else candidate_tail.startswith("\\")
                         )
                         if candidate_drive == root_drive and within_root:
-                            return True
+                            lexical_ok = True
+                            break
                     except ValueError:
                         continue
-            return False
+            if not lexical_ok:
+                return False
+            return self._allows_resolved_symlink(raw)
         if not raw.startswith("/"):
             return False
         candidate = os.path.abspath(raw)
+        lexical_ok = False
         for root in self.allowed_roots:
             if root.startswith("/"):
                 normalized_root = os.path.abspath(root)
                 try:
                     if os.path.commonpath([candidate, normalized_root]) == normalized_root:
-                        return True
+                        lexical_ok = True
+                        break
                 except ValueError:
                     continue
+        if not lexical_ok:
+            return False
+        return self._allows_resolved_symlink(raw)
+
+    def _allows_resolved_symlink(self, raw):
+        """Re-check realpath containment when the target or an ancestor exists on disk."""
+        probe = Path(raw)
+        exists_somewhere = False
+        cur = probe
+        for _ in range(64):
+            try:
+                if cur.exists() or cur.is_symlink():
+                    exists_somewhere = True
+                    break
+            except OSError:
+                return False
+            if cur.parent == cur:
+                break
+            cur = cur.parent
+        if not exists_somewhere:
+            return True
+        try:
+            real_candidate = os.path.normcase(os.path.realpath(raw))
+        except OSError:
+            return False
+        for root in self.allowed_roots:
+            try:
+                real_root = os.path.normcase(os.path.realpath(root))
+                if os.path.commonpath([real_candidate, real_root]) == real_root:
+                    return True
+            except (OSError, ValueError):
+                continue
         return False
 
 

@@ -14,7 +14,52 @@ def frame(obj) -> bytes:
 
 
 def test_version_is_040() -> None:
-    assert m.__version__ == "0.4.0"
+    assert m.__version__ == "0.4.1"
+
+
+def test_symlink_escape_blocked_via_realpath(tmp_path: Path, monkeypatch) -> None:
+    safe = tmp_path / "safe"
+    outside = tmp_path / "outside"
+    safe.mkdir()
+    outside.mkdir()
+    secret = outside / "secret.txt"
+    secret.write_text("synthetic", encoding="utf-8")
+    link = safe / "escape.txt"
+    pol = m.Policy(allowed_roots=[str(safe)])
+
+    # Simulate symlink target escaping allowed_roots even if lexical path is inside safe/
+    orig_realpath = m.os.path.realpath
+
+    def fake_realpath(p):
+        if str(p) == str(link):
+            return str(secret)
+        return orig_realpath(p)
+
+    monkeypatch.setattr(m.os.path, "realpath", fake_realpath)
+    assert pol.allows_path(str(link)) is False
+
+    # Confined file inside safe/ still allowed
+    ok_file = safe / "readme.txt"
+    ok_file.write_text("ok", encoding="utf-8")
+    assert pol.allows_path(str(ok_file)) is True
+
+
+def test_real_os_symlink_escape_if_supported(tmp_path: Path) -> None:
+    import os
+
+    safe = tmp_path / "safe_real"
+    outside = tmp_path / "outside_real"
+    safe.mkdir()
+    outside.mkdir()
+    secret = outside / "target.txt"
+    secret.write_text("synthetic", encoding="utf-8")
+    link = safe / "link.txt"
+    try:
+        os.symlink(secret, link)
+    except OSError:
+        pytest.skip("OS symlink creation privilege unavailable on this Windows host")
+    pol = m.Policy(allowed_roots=[str(safe)])
+    assert pol.allows_path(str(link)) is False
 
 
 def test_jsonrpc_batch_smuggling_rejected(tmp_path: Path) -> None:
