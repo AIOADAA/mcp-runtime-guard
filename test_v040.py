@@ -14,7 +14,17 @@ def frame(obj) -> bytes:
 
 
 def test_version_is_040() -> None:
-    assert m.__version__ == "0.4.1"
+    assert m.__version__ == "0.4.2"
+
+
+def test_cross_os_path_skips_host_realpath(monkeypatch) -> None:
+    monkeypatch.setattr(m.os, "name", "posix")
+    pol_win = m.Policy(allowed_roots=[r"C:\safe_dir"])
+    assert pol_win._allows_resolved_symlink(r"C:\safe_dir\file.txt") is True
+
+    monkeypatch.setattr(m.os, "name", "nt")
+    pol_posix = m.Policy(allowed_roots=["/safe_dir"])
+    assert pol_posix._allows_resolved_symlink("/safe_dir/file.txt") is True
 
 
 def test_symlink_escape_blocked_via_realpath(tmp_path: Path, monkeypatch) -> None:

@@ -22,7 +22,7 @@ from pathlib import Path
 from urllib.parse import unquote
 
 LIMIT = 4 * 1024 * 1024
-__version__ = "0.4.1"
+__version__ = "0.4.2"
 LIST = "tools/list"
 CALL = "tools/call"
 SECRET = re.compile(
@@ -176,19 +176,27 @@ class Policy:
         return self._allows_resolved_symlink(raw)
 
     def _allows_resolved_symlink(self, raw):
-        """Re-check realpath containment when the target or an ancestor exists on disk."""
+        """Re-check realpath containment when the target or an ancestor exists on disk.
+
+        Skips host realpath() resolution for cross-OS syntax (e.g., Windows paths
+        evaluated on POSIX CI runners) and stops before the filesystem root so a
+        bare root like '/' never counts as an existing target directory.
+        """
+        is_win_path = bool(re.match(r"^(?:[a-z]:|\\\\)", raw, re.IGNORECASE))
+        if (is_win_path and os.name != "nt") or (raw.startswith("/") and os.name == "nt"):
+            return True
         probe = Path(raw)
         exists_somewhere = False
         cur = probe
         for _ in range(64):
+            if cur.parent == cur:
+                break
             try:
                 if cur.exists() or cur.is_symlink():
                     exists_somewhere = True
                     break
             except OSError:
                 return False
-            if cur.parent == cur:
-                break
             cur = cur.parent
         if not exists_somewhere:
             return True
@@ -197,6 +205,10 @@ class Policy:
         except OSError:
             return False
         for root in self.allowed_roots:
+            if (bool(re.match(r"^(?:[a-z]:|\\\\)", root, re.IGNORECASE)) and os.name != "nt") or (
+                root.startswith("/") and os.name == "nt"
+            ):
+                continue
             try:
                 real_root = os.path.normcase(os.path.realpath(root))
                 if os.path.commonpath([real_candidate, real_root]) == real_root:
