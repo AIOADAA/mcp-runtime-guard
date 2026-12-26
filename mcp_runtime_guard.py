@@ -389,13 +389,18 @@ def sanitize(value, mask=False, field="", depth=0, policy=None):
         r"(?:^|[\s=/\\:])\.\.(?:[/\\]|$)", s
     ):
         raise Deny("parent_path")
-    if (field in PATH_FIELDS or field.endswith("path")) and is_unc_or_device_path(
+    is_path_field = field in PATH_FIELDS or field.endswith("path")
+    if is_path_field and is_unc_or_device_path(
         s.strip()
-    ) and (not policy or not policy.allows_path(s)):
+    ) and (not policy or not policy.allows_path(s) or not policy.allows_path(value)):
         raise Deny("unc_path")
-    if (field in PATH_FIELDS or field.endswith("path")) and re.match(
+    if is_path_field and re.match(
         r"^(?:[a-z]:|[/\\]|~|file:)", s.strip(), re.IGNORECASE
-    ) and (not policy or not policy.allows_path(s)):
+    ) and (not policy or not policy.allows_path(s) or not policy.allows_path(value)):
+        raise Deny("absolute_path")
+    if is_path_field and policy and policy.allowed_roots and (
+        not policy.allows_path(value) or not policy.allows_path(s)
+    ):
         raise Deny("absolute_path")
     if is_shell_field(field):
         if META.search(s) or re.search(r"[$*?()\[\]{}!~%^]", s):
@@ -715,7 +720,8 @@ class Guard:
                     params = clean
                     action = "mask"
             if i is not None:
-                self.pending[i] = (method, self.revision, params)
+                call_name = params.get("name") if (method == CALL and isinstance(params, dict)) else None
+                self.pending[i] = (method, self.revision, call_name)
         elif method is not None:
             if method == "notifications/tools/list_changed":
                 self.reset()
@@ -728,7 +734,7 @@ class Guard:
         else:
             if i not in self.pending:
                 raise Deny("unsolicited")
-            kind, revision, params = self.pending.pop(i)
+            kind, revision, call_name = self.pending.pop(i)
             if kind == LIST:
                 self.listing = False
                 if revision != self.revision:
@@ -738,14 +744,18 @@ class Guard:
                 else:
                     try:
                         self.catalog(msg["result"])
+                        if self.policy.profile == "strict":
+                            safe_val, hits = inspect_response(msg["result"], self.policy)
+                            self.last_rules = sorted(set(hits))
+                            if safe_val != msg["result"]:
+                                msg["result"] = safe_val
+                                action = "mask"
                     except Exception:
                         self.reset()
                         raise
             elif kind in (CALL, RESOURCE_READ) and ("result" in msg or "error" in msg):
                 field = "result" if "result" in msg else "error"
-                self.last_tool = (
-                    params.get("name") if kind == CALL else RESOURCE_READ
-                )
+                self.last_tool = call_name if kind == CALL else RESOURCE_READ
                 safe_val, hits = inspect_response(msg[field], self.policy)
                 self.last_rules = sorted(set(hits))
                 if safe_val != msg[field]:
