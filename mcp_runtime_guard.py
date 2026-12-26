@@ -988,30 +988,87 @@ def _backup_config(path):
     return candidate
 
 
-def _is_wrapped(entry):
-    command = Path(str(entry.get("command", ""))).name.lower()
+_PYTHON_INTERP_RE = re.compile(r"^python(?:\d+(?:\.\d+)*)?(?:\.exe)?$", re.IGNORECASE)
+_PYTHON_NO_VALUE_FLAGS = frozenset({"-B", "-b", "-d", "-E", "-I", "-i", "-O", "-OO", "-P", "-q", "-R", "-s", "-S", "-u", "-v"})
+_PYTHON_VALUE_FLAGS = frozenset({"-W", "-X", "--check-hash-based-pycs"})
+_WRAPPER_FLAGS_WITH_VALUE = frozenset({"--audit", "--pin", "--policy", "--profile", "--original-args", "--timeout", "--max-pending"})
+_WRAPPER_BOOL_FLAGS = frozenset({"--strict", "--readonly", "--read-only"})
+
+
+def _parse_wrapper_args(entry):
+    """Strictly parse a mcp-runtime-guard wrapper command. Returns (is_valid, original_args_or_none)."""
+    if not isinstance(entry, dict):
+        return False, None
+    raw_cmd = entry.get("command")
     args = entry.get("args", [])
-    if command in {"mcp-runtime-guard", "mcp-runtime-guard.exe"}:
-        return True
-    if not isinstance(args, list):
-        return False
-    prefix = args[: args.index("--")] if "--" in args else args
-    return "proxy" in prefix and (
-        any(prefix[index : index + 2] == ["-m", "mcp_runtime_guard"] for index in range(len(prefix) - 1))
-        or any(Path(str(item)).name.lower() == "mcp_runtime_guard.py" for item in prefix)
-    )
+    if not isinstance(raw_cmd, str) or not raw_cmd or not isinstance(args, list):
+        return False, None
+    if any(not isinstance(item, str) for item in args):
+        return False, None
+    cmd_name = Path(raw_cmd).name.lower()
+
+    rest = None
+    if cmd_name in {"mcp-runtime-guard", "mcp-runtime-guard.exe"}:
+        rest = args
+    elif _PYTHON_INTERP_RE.fullmatch(cmd_name):
+        idx = 0
+        while idx < len(args):
+            tok = args[idx]
+            if tok == "-m":
+                if idx + 1 < len(args) and args[idx + 1] == "mcp_runtime_guard":
+                    rest = args[idx + 2 :]
+                else:
+                    return False, None
+                break
+            if tok in _PYTHON_NO_VALUE_FLAGS:
+                idx += 1
+                continue
+            if tok in _PYTHON_VALUE_FLAGS:
+                if idx + 1 >= len(args):
+                    return False, None
+                idx += 2
+                continue
+            if tok.startswith("-"):
+                # Reject -c, -c..., combined flags containing c/m, or unknown interpreter options.
+                return False, None
+            # Script path operand: must resolve to this guard module or an exact mcp_runtime_guard.py filename
+            # and must not be option-like.
+            if Path(tok).name.lower() == "mcp_runtime_guard.py":
+                rest = args[idx + 1 :]
+                break
+            return False, None
+    if rest is None or not rest or rest[0] != "proxy":
+        return False, None
+    idx = 1
+    while idx < len(rest):
+        tok = rest[idx]
+        if tok == "--":
+            orig = rest[idx + 1 :]
+            return True, (orig or None)
+        if tok in _WRAPPER_FLAGS_WITH_VALUE:
+            if idx + 1 >= len(rest):
+                return False, None
+            idx += 2
+            continue
+        if any(tok.startswith(flag + "=") for flag in _WRAPPER_FLAGS_WITH_VALUE):
+            idx += 1
+            continue
+        if tok in _WRAPPER_BOOL_FLAGS:
+            idx += 1
+            continue
+        return False, None
+    # Missing `--` delimiter after `proxy`: invalid wrapper invocation.
+    return False, None
+
+
+def _is_wrapped(entry):
+    wrapped, _ = _parse_wrapper_args(entry)
+    return wrapped
 
 
 def _wrapper_original(entry):
-    args = entry.get("args", [])
-    if not isinstance(args, list):
-        return None
-    try:
-        split = args.index("--")
-    except ValueError:
-        return None
-    original = args[split + 1 :]
-    return original or None
+    wrapped, original = _parse_wrapper_args(entry)
+    return original if wrapped else None
 
 
 def _wrapper_had_args(entry):
@@ -1130,6 +1187,8 @@ def _pin_status(path):
             for key, digest_value in value.items()
         ):
             return "invalid"
+        if not value:
+            return "empty"
         return "valid"
     except (OSError, ValueError, UnicodeError, TypeError):
         return "invalid"
@@ -1155,7 +1214,7 @@ def doctor(argv):
             if index + 1 < len(args_list):
                 pin_path = Path(args_list[index + 1])
         state = _pin_status(pin_path) if pin_path else "invalid"
-        if state != "valid":
+        if state not in {"valid", "empty"} or state == "empty":
             issues += 1
         print(f"{name}: wrapped; baseline={state}; original={'recoverable' if original else 'missing'}")
         env = entry.get("env", {})
