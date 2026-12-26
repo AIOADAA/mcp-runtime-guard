@@ -44,20 +44,46 @@ def _reject_dup_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
     return out
 
 
+MAX_JSON_DEPTH = 64
+
+
+def _check_json_depth(text: str) -> bool:
+    depth = 0
+    in_str = False
+    esc = False
+    for ch in text:
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+        elif ch == '"':
+            in_str = True
+        elif ch in "{[":
+            depth += 1
+            if depth > MAX_JSON_DEPTH:
+                return False
+        elif ch in "}]" and depth > 0:
+            depth -= 1
+    return True
+
+
 def _canonical_https_origin(value: str) -> tuple[str, str, int] | None:
     if not value or any(ch.isspace() for ch in value) or "%" in value or "*" in value or "," in value:
         return None
     if value.lower() == "null":
         return None
-    parts = urlsplit(value)
-    if parts.scheme != "https" or parts.username or parts.password or parts.path or parts.query or parts.fragment:
-        return None
-    host = (parts.hostname or "").lower()
-    if not host or host.endswith(".") or not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*", host):
-        return None
     try:
+        parts = urlsplit(value)
+        if parts.scheme != "https" or parts.username or parts.password or parts.path or parts.query or parts.fragment:
+            return None
+        host = (parts.hostname or "").lower()
         port = parts.port if parts.port is not None else 443
     except ValueError:
+        return None
+    if not host or host.endswith(".") or not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*", host):
         return None
     if not (1 <= port <= 65535):
         return None
@@ -82,12 +108,12 @@ def check_http_framing(
     for name, val in fields:
         if not isinstance(name, str) or not isinstance(val, str) or not _TOKEN_RE.fullmatch(name):
             return TransportDecision("BLOCK", "FRAME_AMBIGUOUS", 400)
-        if "\r" in val or "\n" in val or "\x00" in val:
+        if any((ord(ch) < 0x20 and ch != "\t") or ord(ch) == 0x7F for ch in val):
             return TransportDecision("BLOCK", "FRAME_AMBIGUOUS", 400)
         total_bytes += len(name.encode("latin-1", "replace")) + len(val.encode("utf-8", "replace")) + 4
         if total_bytes > MAX_HEADER_BYTES:
             return TransportDecision("BLOCK", "HEADER_BYTES_LIMIT", 431)
-        seen.setdefault(name.lower(), []).append(val.strip())
+        seen.setdefault(name.lower(), []).append(val.strip(" \t"))
 
     # Reject any Transfer-Encoding under the restricted POST profile (including CL+TE)
     if "transfer-encoding" in seen or "content-encoding" in seen:
@@ -131,7 +157,7 @@ def check_sse_stream_binding(
     seen_event_ids: set[str] | None = None,
 ) -> TransportDecision:
     """Validate SSE stream framing, explicit event ID uniqueness, and stream binding."""
-    if pending_stream is not None and reply_stream is not None and pending_stream != reply_stream:
+    if pending_stream is not None and (not reply_stream or pending_stream != reply_stream):
         return TransportDecision("BLOCK", "STREAM_BINDING", 400)
     if len(raw_sse.encode("utf-8", "replace")) > MAX_BODY_BYTES:
         return TransportDecision("BLOCK", "STREAM_LIMIT", 413)
@@ -155,12 +181,14 @@ def check_sse_stream_binding(
             return TransportDecision("BLOCK", "SSE_EVENT_LIMIT", 400)
         payload = "\n".join(data_lines)
         if payload:
-            try:
-                stripped = payload.strip()
-                if stripped.startswith("{") or stripped.startswith("["):
+            stripped = payload.lstrip("\ufeff").strip()
+            if stripped.startswith(("{", "[")):
+                if not _check_json_depth(stripped):
+                    return TransportDecision("BLOCK", "JSON_DEPTH_LIMIT", 400)
+                try:
                     json.loads(stripped, object_pairs_hook=_reject_dup_keys)
-            except ValueError:
-                return TransportDecision("BLOCK", "DUPLICATE_JSON_KEY", 400)
+                except (ValueError, RecursionError):
+                    return TransportDecision("BLOCK", "DUPLICATE_JSON_KEY", 400)
         ev_type = None
         ev_id = None
         data_lines = []
