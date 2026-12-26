@@ -119,12 +119,54 @@ def _validate_tree(obj, depth=0):
             _validate_tree(child, depth + 1)
 
 
-def strict_json(data):
+MAX_JSON_NODES = 100_000
+MAX_COMBINING_RUN = 32
+MAX_EVENT_ID_LEN = 1024
+
+
+def _check_json_budget(text: str, max_nodes: int = MAX_JSON_NODES) -> None:
+    """Fast linear pre-scan counting JSON containers outside strings to stop memory bombs."""
+    in_str = False
+    esc = False
+    nodes = 0
+    for ch in text:
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+        else:
+            if ch == '"':
+                in_str = True
+            elif ch in "{[":
+                nodes += 1
+                if nodes > max_nodes:
+                    raise _Denied("json_node_limit")
+
+
+def _check_combining_run(text: str, limit: int = MAX_COMBINING_RUN) -> None:
+    """Reject adversarial combining-mark runs before NFKC canonical reordering."""
+    run = 0
+    for ch in text:
+        if ord(ch) < 0x300:
+            run = 0
+        elif unicodedata.combining(ch):
+            run += 1
+            if run > limit:
+                raise _Denied("unicode_combining_limit")
+        else:
+            run = 0
+
+
+def strict_json(data, *, max_nodes: int = MAX_JSON_NODES):
     """Low-level parser raises ValueError. Guard methods return decisions."""
     if isinstance(data, bytes):
         data = data.decode("utf-8", "strict")
     if not isinstance(data, str):
         raise ValueError("expected UTF-8 bytes or str")
+    _check_json_budget(data, max_nodes=max_nodes)
     try:
         obj = json.loads(data, object_pairs_hook=_object, parse_constant=_nonfinite,
                          parse_float=_float)
@@ -284,6 +326,7 @@ _MASK = "[REDACTED]"
 
 
 def _normalized(text):
+    _check_combining_run(text)
     return "".join(ch for ch in unicodedata.normalize("NFKC", text).casefold()
                    if unicodedata.category(ch) != "Cf" and ch not in "\u034f\ufe0e\ufe0f")
 
@@ -293,18 +336,27 @@ def _scan(text):
         raise _Denied("prompt_injection")
 
 
-def _mask(text):
-    # Redact entire PEM blocks. An unmatched opening consumes the rest of
-    # this string. Never copy a possible key body following a header.
+def _mask_with_pem_state(text):
+    """Return (masked_text, ended_with_unclosed_pem)."""
     parts = []
     pos = 0
+    unclosed = False
     while (begin := _PEM_START.search(text, pos)) is not None:
         parts.extend((text[pos:begin.start()], _MASK))
         end = _PEM_END.search(text, begin.end())
-        pos = end.end() if end else len(text)
+        if end is None:
+            unclosed = True
+            pos = len(text)
+            break
+        pos = end.end()
     parts.append(text[pos:])
     clean = _BEARER.sub("Bearer " + _MASK, "".join(parts))
-    return _KEY.sub(_MASK, clean)
+    return _KEY.sub(_MASK, clean), unclosed
+
+
+def _mask(text):
+    clean, _ = _mask_with_pem_state(text)
+    return clean
 
 
 def _clean(text):
@@ -337,15 +389,17 @@ def _walk(obj):
                     for part in chunks:
                         if not part:
                             continue
-                        clean = _mask(part)
-                        if open_pem or (open_tail and clean == part and
-                                        re.match(r"[A-Za-z0-9_./+=~-]", part)):
+                        clean, unclosed_pem = _mask_with_pem_state(part)
+                        independent_prefix = clean.startswith(_MASK) or clean.startswith("Bearer " + _MASK)
+                        if open_pem or (open_tail and not independent_prefix
+                                        and re.match(r"[A-Za-z0-9_./+=~-]", part)):
                             raise _Denied("split_secret")
                         open_tail = clean != part and clean.endswith(_MASK)
-                        open_pem = bool(_PEM_START.search(part) and not _PEM_END.search(part))
+                        open_pem = unclosed_pem
                         residual.append(clean)
                     rest = "".join(residual)
-                    if _mask(rest) != rest:
+                    rest_sp = " ".join(residual)
+                    if _mask(rest) != rest or _mask(rest_sp) != rest_sp:
                         raise _Denied("split_secret")
             out[key] = _walk(value)
         return out
@@ -468,6 +522,7 @@ class SSEStream:
         self._event = ""
         self._data = []
         self._id_field = False
+        self._pending_id: str | None = None
         self.last_event_id = None
         self.retry_ms = None
         if config is None:
@@ -496,8 +551,9 @@ class SSEStream:
             # MCP priming event with explicit nonempty ID and one empty data field.
             if not (self._id_field and self.last_event_id and data == ""):
                 data = _filter(data, self._mode, self._config.max_frame_bytes)
+            emit_id = self.last_event_id
             out.append(Decision("ALLOW", "ok", data, self._event or "message",
-                                self.last_event_id, self.retry_ms))
+                                emit_id, self.retry_ms))
         self._data.clear()
         self._event = ""
         self._id_field = False
@@ -521,7 +577,11 @@ class SSEStream:
         elif field == "event":
             self._event = _clean(value)
         elif field == "id" and "\0" not in value:
-            self.last_event_id = _clean(value)
+            if len(value) > MAX_EVENT_ID_LEN:
+                raise _Denied("event_id_too_long")
+            cleaned_id = _clean(value)
+            self.last_event_id = cleaned_id
+            self._pending_id = cleaned_id
             self._id_field = True
         elif field == "retry" and re.fullmatch(r"[0-9]{1,10}", value):
             delay = int(value)
