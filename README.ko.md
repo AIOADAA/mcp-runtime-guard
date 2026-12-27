@@ -101,3 +101,9 @@ python examples/demo_end_to_end.py
 정상 도구 호출, 경로 탈출 차단, 응답 시크릿 마스킹, 합성 도구 정의 러그풀 차단, HTML 리포트 생성을 확인합니다.
 
 [English README](README.md)
+
+## Streamable HTTP / SSE 전송 가드 (`v0.6.0`)
+
+- `mcp_sse_guard.py` (`v0.5.0`): DNS 리바인딩 Host/Origin 허용 목록(IPv6 지원), 엄격한 CL+TE 스머글링 차단, 청크 SSE 재조립, 중복 키 JSON 차단, 시크릿 마스킹(`test_v050_sse_http.py` 54개 테스트).
+- `mcp_transport_v060.py` (`v0.6.0`, Wave 6 하드닝): 클린룸 HTTP/1.1 POST 프레이밍, 엄격한 OWS 파싱, 비정상 Origin 차단, `reply_stream` 바인딩 검증, JSON 깊이 제한, BOM 중복 키 방어.
+- **검증 현황:** **`287 passed, 1 skipped, 3 xfailed, 112 subtests · Ruff 0`** · 85케이스 합성 stdio 적대적 벤치마크(`55/55` 차단, `0/30` 정상 오탐).

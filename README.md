@@ -104,6 +104,8 @@ The demo exercises a normal tool call, path traversal denial, response secret ma
 
 [한국어 안내](README.ko.md)
 
-## Streamable HTTP / SSE transport guard (`v0.5.0`)
+## Streamable HTTP / SSE transport guard (`v0.5.0` → `v0.6.0`)
 
-`mcp_sse_guard.py` ships a zero-dependency stdlib reference guard for Streamable HTTP / SSE MCP transports (DNS-rebinding Host/Origin allowlist with IPv6 support, strict CL+TE smuggling rejection, incremental chunked SSE reassembly, duplicate-key JSON rejection, secret masking, and fail-closed prompt-injection checks) covered by 54 adversarial tests in `test_v050_sse_http.py`.
+- `mcp_sse_guard.py` (`v0.5.0`): zero-dependency stdlib reference guard for Streamable HTTP / SSE MCP transports (DNS-rebinding Host/Origin allowlist with IPv6 support, strict CL+TE smuggling rejection, incremental chunked SSE reassembly, duplicate-key JSON rejection, secret masking, and fail-closed prompt-injection checks; 54 adversarial tests in `test_v050_sse_http.py`).
+- `mcp_transport_v060.py` (`v0.6.0`, Wave 6 hardened): clean-room HTTP/1.1 POST framing, strict OWS parsing, malformed Origin refusal, required `reply_stream` binding checks, JSON depth limits, and BOM duplicate-key defense.
+- **Verified Suite:** **`287 passed, 1 skipped, 3 xfailed, 112 subtests · Ruff 0`** · 85-case synthetic stdio adversarial benchmark (`55/55` deny, `0/30` false blocks).
