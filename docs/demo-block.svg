@@ -1,0 +1,94 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 410" width="880" height="410" role="img" aria-label="mcp-runtime-guard 1-command exploit-block demo">
+  <style>
+    .bg { fill: #0d1117; }
+    .frame { fill: #161b22; stroke: #30363d; stroke-width: 1.5; }
+    .title { fill: #8b949e; font: 600 13px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+    .cmd { fill: #e6edf3; font: 600 14px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+    .mono { fill: #c9d1d9; font: 500 13px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+    .dim { fill: #8b949e; font: 400 12.5px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+    .allow { fill: #3fb950; font: 700 13px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+    .block { fill: #f85149; font: 700 13px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+    .mask { fill: #d29922; font: 700 13px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+    .pass { fill: #58a6ff; font: 700 13.5px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+    .pill-ok { fill: #12261e; stroke: #2ea043; stroke-width: 1; }
+    .pill-blk { fill: #2c1619; stroke: #f85149; stroke-width: 1; }
+    .pill-msk { fill: #2b2111; stroke: #d29922; stroke-width: 1; }
+    .pill-sum { fill: #0c2d6b; stroke: #388bfd; stroke-width: 1; }
+
+    @keyframes reveal {
+      from { opacity: 0; }
+      to { opacity: 1; }
+    }
+    .s1 { opacity: 0; animation: reveal 0.45s ease-out 0.2s forwards; }
+    .s2 { opacity: 0; animation: reveal 0.45s ease-out 0.8s forwards; }
+    .s3 { opacity: 0; animation: reveal 0.45s ease-out 1.4s forwards; }
+    .s4 { opacity: 0; animation: reveal 0.45s ease-out 2.0s forwards; }
+    .s5 { opacity: 0; animation: reveal 0.45s ease-out 2.6s forwards; }
+    .s6 { opacity: 0; animation: reveal 0.45s ease-out 3.2s forwards; }
+
+    @media (prefers-reduced-motion: reduce) {
+      .s1, .s2, .s3, .s4, .s5, .s6 { opacity: 1; animation: none; }
+    }
+  </style>
+
+  <rect width="880" height="410" rx="14" class="bg"/>
+  <rect x="18" y="18" width="844" height="374" rx="12" class="frame"/>
+
+  <!-- Window bar -->
+  <line x1="18" y1="56" x2="862" y2="56" stroke="#30363d" stroke-width="1"/>
+  <circle cx="42" cy="37" r="6" fill="#f85149"/>
+  <circle cx="62" cy="37" r="6" fill="#d29922"/>
+  <circle cx="82" cy="37" r="6" fill="#3fb950"/>
+  <text x="108" y="42" class="title">mcp-runtime-guard — stdio proxy (profile: balanced · secret_mode: mask · zero deps)</text>
+
+  <!-- Command -->
+  <text x="42" y="92" class="cmd">$ python examples/demo_end_to_end.py</text>
+  <text x="42" y="114" class="dim">Synthetic local MCP server wrapped via fail-closed JSON-RPC stdio proxy (no network, no real secrets)</text>
+
+  <!-- Step 1: initial pin -->
+  <g class="s1">
+    <rect x="42" y="136" width="76" height="24" rx="5" class="pill-ok"/>
+    <text x="59" y="152" class="allow">PIN</text>
+    <text x="132" y="152" class="mono">tools/list #1</text>
+    <text x="275" y="152" class="dim">→ SHA-256 baseline pinned (echo, secret)</text>
+  </g>
+
+  <!-- Step 2: normal call -->
+  <g class="s2">
+    <rect x="42" y="172" width="76" height="24" rx="5" class="pill-ok"/>
+    <text x="54" y="188" class="allow">ALLOW</text>
+    <text x="132" y="188" class="mono">tools/call echo</text>
+    <text x="275" y="188" class="dim">{"text": "hello"} → "synthetic normal result"</text>
+  </g>
+
+  <!-- Step 3: path traversal block -->
+  <g class="s3">
+    <rect x="42" y="208" width="76" height="24" rx="5" class="pill-blk"/>
+    <text x="54" y="224" class="block">BLOCK</text>
+    <text x="132" y="224" class="mono">tools/call echo</text>
+    <text x="275" y="224" class="dim">{"path": "../outside"} → error code -32001 (traversal denied)</text>
+  </g>
+
+  <!-- Step 4: secret mask -->
+  <g class="s4">
+    <rect x="42" y="244" width="76" height="24" rx="5" class="pill-msk"/>
+    <text x="58" y="260" class="mask">MASK</text>
+    <text x="132" y="260" class="mono">tools/call secret</text>
+    <text x="275" y="260" class="dim">response "sk-SSS..." → "[REDACTED]"</text>
+  </g>
+
+  <!-- Step 5: rug-pull block -->
+  <g class="s5">
+    <rect x="42" y="280" width="76" height="24" rx="5" class="pill-blk"/>
+    <text x="54" y="296" class="block">BLOCK</text>
+    <text x="132" y="296" class="mono">tools/list #2</text>
+    <text x="275" y="296" class="dim">description mutated → error code -32001 (rug-pull blocked)</text>
+  </g>
+
+  <!-- Summary output -->
+  <g class="s6">
+    <rect x="42" y="324" width="796" height="48" rx="8" class="pill-sum"/>
+    <text x="58" y="346" class="pass">PASS: normal call, traversal block, response secret mask, rug-pull block, HTML report</text>
+    <text x="58" y="364" class="dim">Audit events: 9  |  Self-contained HTML report: 2031 bytes  |  0 external runtime deps</text>
+  </g>
+</svg>

@@ -2,6 +2,8 @@
 
 `mcp-runtime-guard` is a local, bidirectional policy proxy for MCP newline-delimited JSON-RPC over stdio. It supports Python 3.11+ and has **zero third-party runtime dependencies**. It makes no network calls. The MCP server it launches keeps its own operating-system permissions and network access; this proxy is not a sandbox.
 
+![mcp-runtime-guard 1-command exploit-block demo](docs/demo-block.svg)
+
 ## Install and inspect
 
 ```text
